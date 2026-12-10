@@ -45,6 +45,7 @@ import {
   type PdfReadProgress,
   type PdfTextResult,
 } from './lib/pdfReader'
+import { extractImageText } from './lib/imageReader'
 import {
   analyzeCircular,
   type CircularAnalysis,
@@ -379,6 +380,27 @@ function isPdfDocument(document: StoredDocument): boolean {
   return document.type === 'application/pdf' || document.name.toLowerCase().endsWith('.pdf')
 }
 
+function isImageDocument(document: StoredDocument): boolean {
+  const type = document.type.toLowerCase()
+  return type === 'image/png' || type === 'image/jpeg' || type === 'image/webp' ||
+    /\.(png|jpe?g|webp)$/i.test(document.name)
+}
+
+function isAnalysableDocument(document: StoredDocument): boolean {
+  return isPdfDocument(document) || isImageDocument(document)
+}
+
+function extractDocumentText(
+  document: StoredDocument,
+  onProgress?: (progress: PdfReadProgress) => void,
+): Promise<PdfTextResult> {
+  if (isPdfDocument(document)) return extractPdfText(document.blob, onProgress)
+  if (isImageDocument(document)) return extractImageText(document.blob, onProgress)
+  return Promise.reject(
+    new Error('Formato non supportato per l’analisi. Usa PDF, PNG, JPG o WEBP.'),
+  )
+}
+
 function normalizeClassList(value: string): string[] {
   const parts = value.split(/[\s,;]+/).map((part) => part.trim().toUpperCase()).filter(Boolean)
   const valid = parts.filter((part) => /^[1-5][A-Z]$/.test(part))
@@ -646,7 +668,7 @@ function DocumentRow({ document, onRemove, onRead, readingDocumentId }: {
   onRead: (id: string) => void
   readingDocumentId: string | null
 }) {
-  const pdf = isPdfDocument(document)
+  const analysable = isAnalysableDocument(document)
   const isReading = readingDocumentId === document.id
   const statusLabel = document.analysisStatus === 'confirmed'
     ? 'Confermata'
@@ -663,7 +685,7 @@ function DocumentRow({ document, onRemove, onRead, readingDocumentId }: {
         {document.analysisStatus && <span className={`document-status ${document.analysisStatus}`}>{statusLabel}</span>}
       </div>
       <div className="document-actions">
-        {pdf && (
+        {analysable && (
           <button type="button" className="read-document-button" disabled={readingDocumentId !== null}
             onClick={() => onRead(document.id)}
             title={document.analysis ? 'Rivedi analisi' : 'Analizza documento'}>
@@ -767,7 +789,7 @@ function PdfPreviewModal({ preview, onClose, onSave, saving }: {
             <FileText size={20} />
             <div>
               <h2 id="pdf-preview-title">{preview.name}</h2>
-              <span>{preview.pageCount} pagine · {preview.ocrUsed ? 'OCR italiano' : 'Testo digitale'} · Revisione dati</span>
+              <span>{preview.pageCount === 1 ? '1 pagina' : `${preview.pageCount} pagine`} · {preview.ocrUsed ? 'OCR italiano' : 'Testo digitale'} · Revisione dati</span>
             </div>
           </div>
           <button type="button" className="remove-file-button" onClick={onClose} aria-label="Chiudi anteprima"><X size={20} /></button>
@@ -1102,8 +1124,10 @@ function CircularsPage({ documents, isLoading, isSaving, error, onFilesSelected,
   batchErrors: string[]
 }) {
   const pdfCount = documents.filter(isPdfDocument).length
-  const unconfirmedCount = documents.filter((document) => isPdfDocument(document) && document.analysisStatus !== 'confirmed').length
-  const otherCount = documents.length - pdfCount
+  const imageCount = documents.filter(isImageDocument).length
+  const analysableCount = pdfCount + imageCount
+  const unconfirmedCount = documents.filter((document) => isAnalysableDocument(document) && document.analysisStatus !== 'confirmed').length
+  const unsupportedCount = documents.length - analysableCount
   return (
     <div className="page-content">
       <PageHeading eyebrow="GESTIONE DOCUMENTI" title="Circolari" description="Carica più documenti e avvia l'analisi automatica sul dispositivo." action={<button type="button" className="primary-button" disabled={batchRunning || unconfirmedCount === 0} onClick={onAnalyzeAll}><ScanSearch size={17} /><span>{batchRunning ? 'Analisi in corso...' : 'Analizza tutte le circolari'}</span></button>} />
@@ -1115,12 +1139,12 @@ function CircularsPage({ documents, isLoading, isSaving, error, onFilesSelected,
         </label>
         {isSaving && <div className="upload-information">Salvataggio dei documenti in corso...</div>}
         {error && <div className="upload-information" role="alert"><strong>Attenzione</strong><p>{error}</p></div>}
-        {batchProgress && <div className="batch-progress-panel"><div className="batch-progress-heading"><strong>{batchRunning ? 'Analisi dei documenti' : 'Analisi completata'}</strong><span>{batchProgress.current}/{batchProgress.total} PDF</span></div><div className="batch-progress-track"><div className="batch-progress-value" style={{ width: `${batchProgress.percent}%` }} /></div><p>{batchProgress.fileName ? `${batchProgress.fileName} · ` : ''}{batchProgress.status}</p></div>}
+        {batchProgress && <div className="batch-progress-panel"><div className="batch-progress-heading"><strong>{batchRunning ? 'Analisi dei documenti' : 'Analisi completata'}</strong><span>{batchProgress.current}/{batchProgress.total} documenti</span></div><div className="batch-progress-track"><div className="batch-progress-value" style={{ width: `${batchProgress.percent}%` }} /></div><p>{batchProgress.fileName ? `${batchProgress.fileName} · ` : ''}{batchProgress.status}</p></div>}
         {batchErrors.length > 0 && <div className="upload-information" role="alert"><strong>Documenti non analizzati</strong><ul>{batchErrors.map((message) => <li key={message}>{message}</li>)}</ul></div>}
-        <div className="selected-files"><div className="selected-files-heading"><h3>Documenti salvati</h3><span>{documents.length} file · {pdfCount} PDF</span></div>
+        <div className="selected-files"><div className="selected-files-heading"><h3>Documenti salvati</h3><span>{documents.length} file · {analysableCount} analizzabili ({pdfCount} PDF, {imageCount} immagini)</span></div>
           {isLoading ? <div className="upload-information">Caricamento dell'archivio...</div> : documents.length === 0 ? <div className="empty-inline"><div className="empty-inline-icon"><FileText size={21} /></div><div className="empty-inline-text"><strong>Nessuna circolare presente</strong><span>Carica un documento per iniziare.</span></div></div> : documents.map((document) => <DocumentRow key={document.id} document={document} onRemove={onRemoveDocument} onRead={onReadDocument} readingDocumentId={readingDocumentId} />)}
         </div>
-        <div className="upload-information"><strong>Analisi disponibile in questa fase</strong><p>Il pulsante analizza in sequenza tutti i PDF non ancora confermati. I testi estratti vengono salvati localmente per evitare di ripetere l'OCR. DOCX e immagini singole sono visibili nell'archivio ma richiedono ancora l'integrazione dei rispettivi lettori.</p>{otherCount > 0 && <p>{otherCount} documenti non PDF: saranno supportati in una fase successiva.</p>}</div>
+        <div className="upload-information"><strong>Analisi disponibile in questa fase</strong><p>Il pulsante analizza in sequenza i PDF e le immagini PNG, JPG e WEBP non ancora confermati. Il testo estratto viene salvato localmente per evitare di ripetere l'OCR. I file DOCX vengono archiviati, ma non sono ancora analizzati.</p>{unsupportedCount > 0 && <p>{unsupportedCount} file DOCX: sono archiviati ma non ancora analizzabili.</p>}</div>
       </section>
     </div>
   )
@@ -1758,7 +1782,7 @@ function App() {
         result = { text: stored.extractedText, pageCount: stored.pageCount ?? 0, ocrUsed: stored.ocrUsed ?? false }
         analysis = stored.analysis
       } else {
-        result = await extractPdfText(stored.blob)
+        result = await extractDocumentText(stored)
         analysis = analyzeCircular(result.text)
         previewStatus = 'analyzed'
         await updateDocument(id, {
@@ -1784,7 +1808,7 @@ function App() {
     } catch (error) {
       console.error('Errore durante la lettura del documento:', error)
       const message = error instanceof Error ? error.message : 'Errore sconosciuto'
-      setDocumentsError(`Impossibile analizzare il PDF: ${message}`)
+      setDocumentsError(`Impossibile analizzare il documento: ${message}`)
     } finally { setReadingPdfId(null) }
   }
 
@@ -1834,25 +1858,25 @@ function App() {
 
   async function handleAnalyzeAll() {
     if (batchRunning) return
-    const pdfDocuments = documents.filter(isPdfDocument).filter((document) =>
+    const analysableDocuments = documents.filter(isAnalysableDocument).filter((document) =>
       document.analysisStatus !== 'confirmed' ||
       (document.analysis?.affectsWholeSchool && document.analysis.category === 'communication')
     )
-    if (pdfDocuments.length === 0) {
-      setBatchErrors(['Non ci sono PDF da analizzare: tutti i PDF presenti risultano già confermati oppure non sono stati caricati.'])
+    if (analysableDocuments.length === 0) {
+      setBatchErrors(['Non ci sono PDF o immagini da analizzare: tutti i documenti supportati risultano già confermati oppure non sono stati caricati.'])
       return
     }
 
     setBatchRunning(true)
     setBatchErrors([])
     setDocumentsError(null)
-    setBatchProgress({ current: 0, total: pdfDocuments.length, fileName: '', status: 'Preparazione analisi...', percent: 0 })
+    setBatchProgress({ current: 0, total: analysableDocuments.length, fileName: '', status: 'Preparazione analisi...', percent: 0 })
     const failures: string[] = []
 
-    for (let index = 0; index < pdfDocuments.length; index += 1) {
-      const listedDocument = pdfDocuments[index]
+    for (let index = 0; index < analysableDocuments.length; index += 1) {
+      const listedDocument = analysableDocuments[index]
       if (!listedDocument) continue
-      setBatchProgress({ current: index + 1, total: pdfDocuments.length, fileName: listedDocument.name, status: 'Apertura documento...', percent: Math.round((index / pdfDocuments.length) * 100) })
+      setBatchProgress({ current: index + 1, total: analysableDocuments.length, fileName: listedDocument.name, status: 'Apertura documento...', percent: Math.round((index / analysableDocuments.length) * 100) })
 
       try {
         const stored = await getDocument(listedDocument.id)
@@ -1863,14 +1887,14 @@ function App() {
         let ocrUsed = stored.ocrUsed ?? false
 
         if (text === undefined) {
-          const result = await extractPdfText(stored.blob, (progress: PdfReadProgress) => {
+          const result = await extractDocumentText(stored, (progress: PdfReadProgress) => {
             const pageFraction = progress.pageCount > 0
               ? Math.max(0, (progress.pageNumber - 1 + progress.progress) / progress.pageCount)
               : 0
-            const overall = ((index + pageFraction) / pdfDocuments.length) * 100
+            const overall = ((index + pageFraction) / analysableDocuments.length) * 100
             setBatchProgress({
               current: index + 1,
-              total: pdfDocuments.length,
+              total: analysableDocuments.length,
               fileName: listedDocument.name,
               status: progress.status,
               percent: Math.min(99, Math.round(overall)),
@@ -1907,10 +1931,10 @@ function App() {
 
       setBatchProgress({
         current: index + 1,
-        total: pdfDocuments.length,
+        total: analysableDocuments.length,
         fileName: listedDocument.name,
-        status: failures.length ? `${index + 1} di ${pdfDocuments.length} completati, ${failures.length} errori` : `${index + 1} di ${pdfDocuments.length} completati`,
-        percent: Math.round(((index + 1) / pdfDocuments.length) * 100),
+        status: failures.length ? `${index + 1} di ${analysableDocuments.length} completati, ${failures.length} errori` : `${index + 1} di ${analysableDocuments.length} completati`,
+        percent: Math.round(((index + 1) / analysableDocuments.length) * 100),
       })
     }
 

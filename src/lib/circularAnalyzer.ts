@@ -190,10 +190,18 @@ function detectWholeSchoolImpact(text: string, subject: string | null): boolean 
  */
 function extractClasses(text: string): string[] {
   const found = new Set<string>()
+
+  // L'OCR legge spesso la "I" come "1" o "|": "1 1/N" -> "1I/N".
+  // Si applica solo quando dopo c'è una barra seguita da una lettera.
+  const cleaned = text.replace(
+    /(?<![A-Z0-9])([1-5])\s+[1|]\s*(?=\/\s*[A-Z])/gi,
+    '$1I',
+  )
+
   const classPattern =
     /(?:^|[^A-Z0-9])([1-5])\s*([A-Z])(?:\s*\/\s*([A-Z]))?(?=$|[^A-Z0-9])/gi
 
-  for (const match of text.matchAll(classPattern)) {
+  for (const match of cleaned.matchAll(classPattern)) {
     const year = match[1]
     const firstLetter = match[2]?.toUpperCase()
     const secondLetter = match[3]?.toUpperCase()
