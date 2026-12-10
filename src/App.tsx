@@ -31,7 +31,9 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import {
+  assignUnownedDocuments,
   deleteDocument,
+  deleteDocumentsForProfile,
   getDocument,
   getDocuments,
   saveDocuments,
@@ -70,6 +72,8 @@ declare global {
           initTokenClient: (config: {
             client_id: string
             scope: string
+            login_hint?: string
+            prompt?: string
             callback: (response: GoogleTokenResponse) => void
             error_callback?: (error: { type: string; message?: string }) => void
           }) => GoogleTokenClient
@@ -84,10 +88,15 @@ type Page = 'overview' | 'relevant' | 'calendar' | 'circulars' | 'archive' | 'se
 type UserRole = 'student' | 'teacher'
 
 interface UserProfile {
+  id: string
+  name: string
+  username: string
   role: UserRole
   email: string
   studentClass: string
   teacherClasses: string[]
+  googleCalendarLinked?: boolean
+  googleSubject?: string
 }
 
 interface NavItem {
@@ -123,20 +132,31 @@ interface CalendarEntry {
 }
 
 const PROFILE_KEY = 'belluzzi-profile'
+const PROFILES_KEY = 'belluzzi-profiles'
+const ACTIVE_PROFILE_KEY = 'belluzzi-active-profile'
 const THEME_KEY = 'belluzzi-theme'
 const GOOGLE_CLIENT_ID = '532180963533-s16oqf1lf7s0snvpualo9cvhe634scjt.apps.googleusercontent.com'
-const GOOGLE_CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events.owned'
+const GOOGLE_CALENDAR_SCOPE = 'openid email https://www.googleapis.com/auth/calendar.events.owned'
 
-function requestGoogleCalendarToken(): Promise<{ accessToken: string; expiresAt: number }> {
+
+function requestGoogleCalendarToken(
+  email: string,
+  prompt = 'select_account',
+): Promise<{ accessToken: string; expiresAt: number }> {
   const oauth = window.google?.accounts?.oauth2
+
   if (!oauth) {
-    return Promise.reject(new Error('Servizio di accesso Google non caricato. Ricarica la pagina e riprova.'))
+    return Promise.reject(
+      new Error('Servizio Google non caricato. Ricarica la pagina e riprova.'),
+    )
   }
 
   return new Promise((resolve, reject) => {
     const tokenClient = oauth.initTokenClient({
       client_id: GOOGLE_CLIENT_ID,
       scope: GOOGLE_CALENDAR_SCOPE,
+      login_hint: email.trim(),
+      prompt,
       callback: (response) => {
         if (response.error) {
           reject(new Error(response.error_description || response.error))
@@ -147,17 +167,55 @@ function requestGoogleCalendarToken(): Promise<{ accessToken: string; expiresAt:
             expiresAt: Date.now() + lifetimeSeconds * 1000,
           })
         } else {
-          reject(new Error('Google non ha restituito un token di autorizzazione.'))
+          reject(new Error('Google non ha restituito un token valido.'))
         }
       },
       error_callback: (error) => {
-        reject(new Error(error.message || 'La finestra di autorizzazione Google non è stata completata.'))
+        reject(new Error(error.message || 'Autorizzazione Google non completata.'))
       },
     })
 
-    // La finestra viene aperta direttamente in risposta al clic dell'utente.
-    tokenClient.requestAccessToken({ prompt: 'select_account' })
+    // La richiesta viene aperta direttamente dal clic sul pulsante.
+    tokenClient.requestAccessToken()
   })
+}
+
+async function verifyGoogleCalendarIdentity(
+  accessToken: string,
+  expectedEmail: string,
+): Promise<string> {
+  const response = await fetch(
+    'https://openidconnect.googleapis.com/v1/userinfo',
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: 'no-store',
+    },
+  )
+
+  if (!response.ok) {
+    throw new Error('Google non ha permesso di verificare l’identità dell’account.')
+  }
+
+  const account = await response.json() as {
+    sub?: string
+    email?: string
+    email_verified?: boolean
+  }
+
+  if (!account.sub || !account.email || account.email_verified !== true) {
+    throw new Error('Google non ha restituito un indirizzo email verificato.')
+  }
+
+  const actualEmail = account.email.trim().toLowerCase()
+  const requestedEmail = expectedEmail.trim().toLowerCase()
+
+  if (actualEmail !== requestedEmail) {
+    throw new Error(
+      `L’account Google selezionato (${account.email}) non coincide con l’email inserita (${expectedEmail}).`,
+    )
+  }
+
+  return account.sub
 }
 
 async function makeGoogleEventId(entry: CalendarEntry): Promise<string> {
@@ -226,11 +284,14 @@ Creato con Belluzzi Agenda.`
 }
 
 const DEFAULT_PROFILE: UserProfile = {
+  id: '',
+  name: '',
+  username: '',
   role: 'student',
   email: '',
-  // Manteniamo il valore dimostrativo già usato nelle schermate precedenti.
-  studentClass: '5I',
+  studentClass: '',
   teacherClasses: [],
+  googleCalendarLinked: false,
 }
 
 const navigation: NavItem[] = [
@@ -241,22 +302,77 @@ const navigation: NavItem[] = [
   { id: 'archive', label: 'Archivio', icon: Archive },
 ]
 
-function readProfile(): UserProfile {
+function readProfiles(): UserProfile[] {
   try {
-    const saved = localStorage.getItem(PROFILE_KEY)
-    if (!saved) return DEFAULT_PROFILE
-    const parsed = JSON.parse(saved) as Partial<UserProfile>
-    return {
-      role: parsed.role === 'teacher' ? 'teacher' : 'student',
-      email: typeof parsed.email === 'string' ? parsed.email : '',
-      studentClass: typeof parsed.studentClass === 'string' ? parsed.studentClass : '5I',
-      teacherClasses: Array.isArray(parsed.teacherClasses)
-        ? parsed.teacherClasses.filter((item): item is string => typeof item === 'string')
-        : [],
+    const savedProfiles = localStorage.getItem(PROFILES_KEY)
+
+    if (savedProfiles) {
+      const parsed = JSON.parse(savedProfiles) as Partial<UserProfile>[]
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((item) => item && typeof item === 'object')
+          .map((item, index) => ({
+            id: typeof item.id === 'string' && item.id ? item.id : `profile-${index}`,
+            name: typeof item.name === 'string' ? item.name : 'Profilo personale',
+            username: typeof item.username === 'string' ? item.username : '',
+            role: item.role === 'teacher' ? 'teacher' : 'student',
+            email: typeof item.email === 'string' ? item.email : '',
+            studentClass: typeof item.studentClass === 'string' ? item.studentClass : '',
+            teacherClasses: Array.isArray(item.teacherClasses)
+              ? item.teacherClasses.filter((value): value is string => typeof value === 'string')
+              : [],
+            googleCalendarLinked: item.googleCalendarLinked === true,
+            googleSubject: typeof item.googleSubject === 'string' ? item.googleSubject : undefined,
+          }))
+      }
+    }
+
+    // Migra il profilo singolo delle versioni precedenti.
+    const legacy = localStorage.getItem(PROFILE_KEY)
+    if (legacy) {
+      const old = JSON.parse(legacy) as Partial<UserProfile>
+      const email = typeof old.email === 'string' ? old.email : ''
+
+      if (email.trim()) {
+        return [{
+          id: 'legacy-profile',
+          name: 'Profilo esistente',
+          username: email.split('@')[0] ?? '',
+          role: old.role === 'teacher' ? 'teacher' : 'student',
+          email,
+          studentClass: typeof old.studentClass === 'string' ? old.studentClass : '',
+          teacherClasses: Array.isArray(old.teacherClasses)
+            ? old.teacherClasses.filter((value): value is string => typeof value === 'string')
+            : [],
+          googleCalendarLinked: false,
+        }]
+      }
     }
   } catch {
-    return DEFAULT_PROFILE
+    // Se i dati non sono leggibili, si parte dalla schermata di creazione.
   }
+
+  return []
+}
+
+function readActiveProfileId(): string | null {
+  try {
+    const profiles = readProfiles()
+    const saved = localStorage.getItem(ACTIVE_PROFILE_KEY)
+
+    if (saved && profiles.some((profile) => profile.id === saved)) {
+      return saved
+    }
+
+    // Mantiene aperto il vecchio profilo già esistente.
+    if (profiles.length === 1 && profiles[0]?.id === 'legacy-profile') {
+      return 'legacy-profile'
+    }
+  } catch {
+    // Nessun profilo attivo.
+  }
+
+  return null
 }
 
 function isPdfDocument(document: StoredDocument): boolean {
@@ -868,7 +984,7 @@ function CalendarPage({ entries, onReview, onAddToGoogleCalendar, googleCalendar
             title="Aggiunge gli eventi direttamente al calendario Google autorizzato"
           >
             {googleCalendarSyncing ? <LoaderCircle size={16} className="spin" /> : <CalendarDays size={16} />}
-            <span>{googleCalendarSyncing ? 'Aggiunta in corso…' : 'Aggiungi eventi a Google Calendar'}</span>
+            <span>{googleCalendarSyncing ? 'Sincronizzazione in corso…' : 'Sincronizza con Calendar'}</span>
           </button>
         )}
       />
@@ -1024,65 +1140,274 @@ function ArchivePage({ documents, isLoading, onRemoveDocument, onReadDocument, r
   )
 }
 
-function SettingsPage({ theme, onThemeChange, profile, onSaveProfile }: {
-  theme: Theme
-  onThemeChange: (theme: Theme) => void
-  profile: UserProfile
-  onSaveProfile: (profile: UserProfile) => void
-}) {
-  const [role, setRole] = useState<UserRole>(profile.role)
-  const [email, setEmail] = useState(profile.email)
-  const [studentClass, setStudentClass] = useState(profile.studentClass)
-  const [teacherClasses, setTeacherClasses] = useState(profile.teacherClasses.join(', '))
-  const [message, setMessage] = useState('')
 
-  function saveProfile(event: FormEvent<HTMLFormElement>) {
+function ProfileEditor({ initialProfile, onSave, onCancel, submitLabel = 'Inizia' }: {
+  initialProfile: UserProfile | null
+  onSave: (profile: UserProfile) => void | Promise<void>
+  onCancel?: () => void
+  submitLabel?: string
+}) {
+  const [name, setName] = useState(initialProfile?.name ?? '')
+  const [username, setUsername] = useState(initialProfile?.username ?? '')
+  const [email, setEmail] = useState(initialProfile?.email ?? '')
+  const [role, setRole] = useState<UserRole>(initialProfile?.role ?? 'student')
+  const [studentClass, setStudentClass] = useState(initialProfile?.studentClass ?? '')
+  const [teacherClasses, setTeacherClasses] = useState(initialProfile?.teacherClasses.join(', ') ?? '')
+  const [message, setMessage] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!email.trim()) {
-      setMessage('Inserisci la tua email istituzionale.')
+    if (saving) return
+
+    if (!name.trim() || !username.trim()) {
+      setMessage('Inserisci nome e nome utente.')
       return
     }
+
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       setMessage('Inserisci un indirizzo email valido.')
       return
     }
+
     const classes = normalizeClassList(teacherClasses)
-    if (role === 'student' && !normalizeClassList(studentClass).length) {
+    const studentClasses = normalizeClassList(studentClass)
+
+    if (role === 'student' && studentClasses.length === 0) {
       setMessage('Inserisci una classe valida, ad esempio 5I.')
       return
     }
+
     if (role === 'teacher' && classes.length === 0) {
       setMessage('Inserisci almeno una classe, ad esempio 3A, 4B, 5I.')
       return
     }
-    onSaveProfile({ role, email: email.trim(), studentClass: normalizeClassList(studentClass)[0] ?? '', teacherClasses: classes })
-    setMessage('Profilo salvato su questo dispositivo.')
+
+    const nextProfile: UserProfile = {
+      id: initialProfile?.id ?? crypto.randomUUID(),
+      name: name.trim(),
+      username: username.trim(),
+      email: email.trim(),
+      role,
+      studentClass: role === 'student'
+        ? studentClasses[0] ?? ''
+        : initialProfile?.studentClass ?? '',
+      teacherClasses: role === 'teacher'
+        ? classes
+        : initialProfile?.teacherClasses ?? [],
+      googleCalendarLinked: initialProfile?.googleCalendarLinked ?? false,
+      googleSubject: initialProfile?.googleSubject,
+    }
+
+    setSaving(true)
+    setMessage('Verifica dell’account Google in corso...')
+
+    try {
+      await onSave(nextProfile)
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : 'Non è stato possibile verificare l’account Google.',
+      )
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
-    <div className="page-content"><PageHeading eyebrow="PERSONALIZZAZIONE" title="Impostazioni" description="Scegli il tema e configura il profilo usato per filtrare le circolari." />
-      <section className="content-section settings-section">
-        <div className="settings-group"><div className="settings-group-heading"><h2>Aspetto</h2><p>Scegli il tema che preferisci.</p></div>
-          <div className="theme-options">
-            <button type="button" className={`theme-option ${theme === 'light' ? 'selected' : ''}`} onClick={() => onThemeChange('light')} aria-pressed={theme === 'light'}><Sun size={21} /><span><strong>Tema chiaro</strong><small>Interfaccia luminosa</small></span><span className="theme-radio" /></button>
-            <button type="button" className={`theme-option ${theme === 'dark' ? 'selected' : ''}`} onClick={() => onThemeChange('dark')} aria-pressed={theme === 'dark'}><Moon size={21} /><span><strong>Tema scuro</strong><small>Ideale in ambienti poco illuminati</small></span><span className="theme-radio" /></button>
+    <form className="settings-group profile-settings-form" onSubmit={submit}>
+      <div className="settings-group-heading">
+        <h2>{initialProfile ? 'Dati del profilo' : 'Crea il tuo profilo'}</h2>
+        <p>Il profilo e i suoi dati rimangono salvati su questo dispositivo.</p>
+      </div>
+
+      <div className="review-fields-grid">
+        <label className="review-field">
+          <span>Nome e cognome</span>
+          <input value={name} onChange={(event) => setName(event.target.value)} placeholder="Mario Rossi" required />
+        </label>
+        <label className="review-field">
+          <span>Nome utente</span>
+          <input value={username} onChange={(event) => setUsername(event.target.value)} placeholder="mario.rossi" required />
+        </label>
+        <label className="review-field review-field-wide">
+          <span>Email</span>
+          <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="nome@esempio.it" required />
+        </label>
+        <label className="review-field">
+          <span>Sei un...</span>
+          <select value={role} onChange={(event) => setRole(event.target.value as UserRole)}>
+            <option value="student">Studente</option>
+            <option value="teacher">Docente</option>
+          </select>
+        </label>
+        {role === 'student' ? (
+          <label className="review-field">
+            <span>Classe</span>
+            <input value={studentClass} onChange={(event) => setStudentClass(event.target.value.toUpperCase())} placeholder="5I" required />
+          </label>
+        ) : (
+          <label className="review-field review-field-wide">
+            <span>Classi in cui insegni</span>
+            <input value={teacherClasses} onChange={(event) => setTeacherClasses(event.target.value.toUpperCase())} placeholder="3A, 4B, 5I" required />
+            <small>Separa le classi con una virgola.</small>
+          </label>
+        )}
+      </div>
+
+      <div className="profile-save-row">
+        <button type="submit" className="primary-button" disabled={saving}>
+          {saving ? <LoaderCircle size={16} className="spin" /> : <Check size={16} />}
+          {saving ? 'Verifica Google...' : submitLabel}
+        </button>
+        {onCancel && <button type="button" className="secondary-button" onClick={onCancel}>Annulla</button>}
+        {message && <span role="alert">{message}</span>}
+      </div>
+    </form>
+  )
+}
+
+function ProfileGate({ profiles, onSelect, onCreate }: {
+  profiles: UserProfile[]
+  onSelect: (id: string) => void
+  onCreate: (profile: UserProfile) => void | Promise<void>
+}) {
+  const [adding, setAdding] = useState(false)
+
+  return (
+    <main className="profile-gate">
+      <div className="profile-gate-card">
+        <div className="brand profile-gate-brand">
+          <div className="brand-mark"><CalendarDays size={21} /></div>
+          <div className="brand-text">
+            <span className="brand-name">belluzzi</span>
+            <span className="brand-caption">AGENDA SCOLASTICA</span>
           </div>
         </div>
-        <div className="settings-divider" />
-        <form className="settings-group profile-settings-form" onSubmit={saveProfile}>
-          <div className="settings-group-heading"><h2>Profilo scolastico</h2><p>Questi dati restano nel browser e servono soltanto per filtrare le circolari. L'email non viene autenticata.</p></div>
-          <div className="review-fields-grid">
-            <label className="review-field"><span>Tipo di profilo</span><select value={role} onChange={(event) => setRole(event.target.value as UserRole)}><option value="student">Studente</option><option value="teacher">Docente</option></select></label>
-            <label className="review-field"><span>Email istituzionale</span><input type="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="nome@ittsrimini.edu.it" /></label>
-            {role === 'student' ? <label className="review-field"><span>Classe</span><input value={studentClass} onChange={(event) => setStudentClass(event.target.value.toUpperCase())} placeholder="5I" /></label> : <label className="review-field review-field-wide"><span>Classi in cui insegni</span><input value={teacherClasses} onChange={(event) => setTeacherClasses(event.target.value.toUpperCase())} placeholder="3A, 4B, 5I" /><small>Separa le classi con una virgola. Sono accettati codici come 1F, 3N, 4L e 5I.</small></label>}
+
+        {profiles.length === 0 ? (
+          <>
+            <h1>Benvenuto su Belluzzi Agenda</h1>
+            <p className="profile-gate-description">Crea il tuo profilo per iniziare a organizzare le circolari e gli impegni scolastici.</p>
+            <ProfileEditor initialProfile={null} onSave={onCreate} submitLabel="Inizia" />
+          </>
+        ) : (
+          <>
+            <h1>Chi utilizza Belluzzi Agenda?</h1>
+            <p className="profile-gate-description">Scegli il profilo salvato su questo dispositivo.</p>
+            <div className="profile-gate-list">
+              {profiles.map((item) => (
+                <button type="button" className="profile-gate-choice" key={item.id} onClick={() => onSelect(item.id)}>
+                  <span className="profile-avatar">{item.role === 'student' ? 'S' : 'D'}</span>
+                  <span className="profile-gate-choice-text">
+                    <strong>{item.name}</strong>
+                    <small>@{item.username} · {item.role === 'student' ? `Studente · ${item.studentClass}` : `Docente · ${item.teacherClasses.join(', ')}`}</small>
+                  </span>
+                  <ChevronRight size={18} />
+                </button>
+              ))}
+            </div>
+            <button type="button" className="secondary-button profile-gate-add" onClick={() => setAdding(true)}>
+              <Users size={16} /> Aggiungi un altro profilo
+            </button>
+          </>
+        )}
+      </div>
+
+      {adding && (
+        <div className="profile-modal-backdrop">
+          <section className="profile-modal" role="dialog" aria-modal="true" aria-label="Aggiungi profilo">
+            <button type="button" className="remove-file-button profile-modal-close" onClick={() => setAdding(false)} aria-label="Chiudi"><X size={20} /></button>
+            <ProfileEditor initialProfile={null} onSave={onCreate} onCancel={() => setAdding(false)} submitLabel="Crea profilo" />
+          </section>
+        </div>
+      )}
+    </main>
+  )
+}
+
+
+
+function SettingsPage({ theme, onThemeChange, profile, profiles, onSaveProfile, onCreateProfile, onSwitchProfile, onDeleteProfile, onLogout }: {
+  theme: Theme
+  onThemeChange: (theme: Theme) => void
+  profile: UserProfile
+  profiles: UserProfile[]
+  onSaveProfile: (profile: UserProfile) => void | Promise<void>
+  onCreateProfile: (profile: UserProfile) => void | Promise<void>
+  onSwitchProfile: (id: string) => void
+  onDeleteProfile: (id: string) => void
+  onLogout: () => void
+}) {
+  const [showAddProfile, setShowAddProfile] = useState(false)
+
+  return (
+    <div className="page-content">
+      <PageHeading eyebrow="PERSONALIZZAZIONE" title="Impostazioni" description="Gestisci i profili presenti su questo dispositivo e personalizza l'applicazione." />
+      <section className="content-section settings-section">
+        <div className="settings-group">
+          <div className="settings-group-heading"><h2>Aspetto</h2><p>Scegli il tema che preferisci.</p></div>
+          <div className="theme-options">
+            <button type="button" className={`theme-option ${theme === 'light' ? 'selected' : ''}`} onClick={() => onThemeChange('light')} aria-pressed={theme === 'light'}>
+              <Sun size={21} /><span><strong>Tema chiaro</strong><small>Interfaccia luminosa</small></span><span className="theme-radio" />
+            </button>
+            <button type="button" className={`theme-option ${theme === 'dark' ? 'selected' : ''}`} onClick={() => onThemeChange('dark')} aria-pressed={theme === 'dark'}>
+              <Moon size={21} /><span><strong>Tema scuro</strong><small>Ideale in ambienti poco illuminati</small></span><span className="theme-radio" />
+            </button>
           </div>
-          <div className="profile-save-row"><button type="submit" className="primary-button"><Check size={16} />Salva profilo</button>{message && <span role="status">{message}</span>}</div>
-          <p className="settings-note">Questa è una configurazione locale, non un sistema di autenticazione della scuola. Per verificare l'identità degli account servirebbe un servizio istituzionale, non previsto dai vincoli attuali.</p>
-        </form>
+        </div>
+
+        <div className="settings-divider" />
+
+        <div className="settings-group">
+          <div className="settings-group-heading"><h2>Profili su questo dispositivo</h2><p>Ogni profilo ha il proprio archivio di circolari e il proprio collegamento a Google Calendar.</p></div>
+          <div className="profile-manager-list">
+            {profiles.map((item) => (
+              <div className={`profile-manager-row ${item.id === profile.id ? 'current' : ''}`} key={item.id}>
+                <button type="button" className="profile-manager-select" onClick={() => onSwitchProfile(item.id)}>
+                  <span className="profile-avatar">{item.role === 'student' ? 'S' : 'D'}</span>
+                  <span className="profile-manager-details">
+                    <strong>{item.name}{item.id === profile.id ? ' · Attivo' : ''}</strong>
+                    <small>@{item.username} · {item.email}</small>
+                    <small>{item.role === 'student' ? `Studente · ${item.studentClass}` : `Docente · ${item.teacherClasses.join(', ')}`}</small>
+                  </span>
+                </button>
+                <button type="button" className="remove-file-button" aria-label={`Elimina il profilo ${item.name}`} title="Elimina profilo e relativi documenti" onClick={() => {
+                  if (window.confirm(`Eliminare il profilo "${item.name}" e tutte le sue circolari salvate su questo dispositivo?`)) {
+                    onDeleteProfile(item.id)
+                  }
+                }}>
+                  <X size={17} />
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="profile-manager-actions">
+            <button type="button" className="secondary-button" onClick={() => setShowAddProfile(true)}><Users size={16} /> Aggiungi profilo</button>
+            <button type="button" className="secondary-button" onClick={onLogout}>Esci dal profilo (Logout)</button>
+          </div>
+        </div>
+
+        <div className="settings-divider" />
+
+        <ProfileEditor key={profile.id} initialProfile={profile} onSave={onSaveProfile} submitLabel="Salva modifiche" />
+
+        <p className="settings-note">I profili non sono account protetti da password: vengono salvati soltanto in questo browser. L'email è un dato identificativo e non viene verificata.</p>
       </section>
+
+      {showAddProfile && (
+        <div className="profile-modal-backdrop">
+          <section className="profile-modal" role="dialog" aria-modal="true" aria-label="Aggiungi profilo">
+            <button type="button" className="remove-file-button profile-modal-close" onClick={() => setShowAddProfile(false)} aria-label="Chiudi"><X size={20} /></button>
+            <ProfileEditor initialProfile={null} onSave={onCreateProfile} onCancel={() => setShowAddProfile(false)} submitLabel="Crea profilo" />
+          </section>
+        </div>
+      )}
     </div>
   )
 }
+
 
 
 type GoogleCalendarSyncResult = {
@@ -1206,8 +1531,11 @@ function App() {
   const [theme, setTheme] = useState<Theme>(() => {
     try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light' } catch { return 'light' }
   })
-  const [profile, setProfile] = useState<UserProfile>(readProfile)
+  const [profiles, setProfiles] = useState<UserProfile[]>(readProfiles)
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(readActiveProfileId)
   const [activePage, setActivePage] = useState<Page>('overview')
+  const profile = profiles.find((item) => item.id === activeProfileId) ?? DEFAULT_PROFILE
+  const hasActiveProfile = Boolean(activeProfileId && profile.id === activeProfileId)
   const [documents, setDocuments] = useState<StoredDocument[]>([])
   const [documentsLoading, setDocumentsLoading] = useState(true)
   const [documentsSaving, setDocumentsSaving] = useState(false)
@@ -1220,8 +1548,7 @@ function App() {
   const [batchErrors, setBatchErrors] = useState<string[]>([])
   const [googleCalendarSyncing, setGoogleCalendarSyncing] = useState(false)
   const [googleCalendarMessage, setGoogleCalendarMessage] = useState<string | null>(null)
-  const googleAccessTokenRef = useRef<string | null>(null)
-  const googleAccessTokenExpiresAtRef = useRef(0)
+  const googleAccessTokensRef = useRef<Record<string, { accessToken: string; expiresAt: number }>>({})
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -1229,14 +1556,35 @@ function App() {
   }, [theme])
 
   useEffect(() => {
-    try { localStorage.setItem(PROFILE_KEY, JSON.stringify(profile)) } catch { /* Profilo non persistibile. */ }
-  }, [profile])
+    try { localStorage.setItem(PROFILES_KEY, JSON.stringify(profiles)) } catch { /* Profili non persistibili. */ }
+  }, [profiles])
+
+  useEffect(() => {
+    try {
+      if (activeProfileId) localStorage.setItem(ACTIVE_PROFILE_KEY, activeProfileId)
+      else localStorage.removeItem(ACTIVE_PROFILE_KEY)
+    } catch { /* Preferenza locale non disponibile. */ }
+  }, [activeProfileId])
 
   useEffect(() => {
     let cancelled = false
+
     async function loadDocuments() {
+      if (!hasActiveProfile) {
+        setDocuments([])
+        setDocumentsLoading(false)
+        return
+      }
+
+      setDocumentsLoading(true)
+      setDocuments([])
+      setDocumentsError(null)
+
       try {
-        const saved = await getDocuments()
+        // I documenti delle versioni precedenti vengono assegnati
+        // una sola volta al primo profilo che entra nell'app.
+        await assignUnownedDocuments(profile.id)
+        const saved = await getDocuments(profile.id)
         if (!cancelled) setDocuments(saved)
       } catch (error) {
         console.error('Errore durante il caricamento dell’archivio:', error)
@@ -1245,9 +1593,10 @@ function App() {
         if (!cancelled) setDocumentsLoading(false)
       }
     }
+
     void loadDocuments()
     return () => { cancelled = true }
-  }, [])
+  }, [profile.id, hasActiveProfile])
 
   const relevantDocuments = useMemo(
     () => documents.filter((document) => document.analysis && isRelevantToProfile(document.analysis, profile)),
@@ -1262,14 +1611,35 @@ function App() {
     setGoogleCalendarMessage('Connessione a Google Calendar…')
 
     try {
-      let accessToken = googleAccessTokenRef.current
-      const tokenIsUsable = accessToken && googleAccessTokenExpiresAtRef.current > Date.now() + 60_000
+      const savedGrant = googleAccessTokensRef.current[profile.id]
+      const tokenIsUsable = Boolean(savedGrant && savedGrant.expiresAt > Date.now() + 60_000)
+      let accessToken = tokenIsUsable ? savedGrant!.accessToken : null
 
       if (!tokenIsUsable) {
-        const grant = await requestGoogleCalendarToken()
+        // Dopo il primo consenso proviamo a ottenere un nuovo token
+        // senza chiedere nuovamente la schermata di consenso.
+        const grant = await requestGoogleCalendarToken(
+          profile.email,
+          profile.googleCalendarLinked ? '' : 'select_account',
+        )
+
+        const googleSubject = await verifyGoogleCalendarIdentity(
+          grant.accessToken,
+          profile.email,
+        )
+
+        if (profile.googleSubject && profile.googleSubject !== googleSubject) {
+          throw new Error('L’account Google non corrisponde a quello verificato per questo profilo.')
+        }
+
         accessToken = grant.accessToken
-        googleAccessTokenRef.current = grant.accessToken
-        googleAccessTokenExpiresAtRef.current = grant.expiresAt
+        googleAccessTokensRef.current[profile.id] = grant
+
+        setProfiles((current) => current.map((item) =>
+          item.id === profile.id
+            ? { ...item, googleCalendarLinked: true, googleSubject }
+            : item,
+        ))
       }
 
       if (!accessToken) throw new Error('Google non ha restituito un token valido.')
@@ -1281,16 +1651,15 @@ function App() {
       } else {
         setGoogleCalendarMessage(
           result.created > 0
-            ? `${result.created} ${result.created === 1 ? 'evento aggiunto' : 'eventi aggiunti'} a Google Calendar${result.alreadyPresent ? `; ${result.alreadyPresent} già presenti` : ''}. La sincronizzazione automatica è attiva per questa sessione.`
-            : `Tutti gli ${result.alreadyPresent} eventi erano già presenti in Google Calendar. La sincronizzazione automatica è attiva per questa sessione.`,
+            ? `${result.created} ${result.created === 1 ? 'evento aggiunto' : 'eventi aggiunti'} a Google Calendar${result.alreadyPresent ? `; ${result.alreadyPresent} già presenti` : ''}.`
+            : `Tutti gli ${result.alreadyPresent} eventi erano già presenti in Google Calendar.`,
         )
       }
     } catch (error) {
-      console.error('Errore durante l’aggiunta a Google Calendar:', error)
+      console.error('Errore durante la sincronizzazione con Google Calendar:', error)
       if (error instanceof Error && error.message === 'GOOGLE_ACCESS_TOKEN_EXPIRED') {
-        googleAccessTokenRef.current = null
-        googleAccessTokenExpiresAtRef.current = 0
-        setGoogleCalendarMessage('La sessione Google è scaduta. Premi nuovamente il pulsante per autorizzare la sincronizzazione.')
+        delete googleAccessTokensRef.current[profile.id]
+        setGoogleCalendarMessage('La sessione Google è scaduta. Premi nuovamente «Sincronizza con Calendar» per riattivarla.')
       } else {
         setGoogleCalendarMessage(
           error instanceof Error
@@ -1306,13 +1675,15 @@ function App() {
   async function autoSyncGoogleEntries(entries: CalendarEntry[]) {
     if (entries.length === 0) return
 
-    const accessToken = googleAccessTokenRef.current
-    const tokenIsUsable = accessToken && googleAccessTokenExpiresAtRef.current > Date.now() + 60_000
+    const savedGrant = googleAccessTokensRef.current[profile.id]
+    const accessToken = savedGrant?.accessToken ?? null
+    const tokenIsUsable = Boolean(
+      accessToken && savedGrant && savedGrant.expiresAt > Date.now() + 60_000,
+    )
 
     // Non apriamo popup OAuth in background: il browser lo bloccherebbe.
-    // La prima autorizzazione va fatta con il pulsante nella pagina Calendario.
     if (!tokenIsUsable || !accessToken) {
-      setGoogleCalendarMessage('Evento salvato nel calendario di Belluzzi Agenda. Per attivare la sincronizzazione automatica su Google, autorizza Google dal pulsante nella pagina Calendario.')
+      setGoogleCalendarMessage('Evento salvato in Belluzzi Agenda. Per sincronizzarlo con Google, usa «Sincronizza con Calendar».')
       return
     }
 
@@ -1329,12 +1700,11 @@ function App() {
       }
     } catch (error) {
       if (error instanceof Error && error.message === 'GOOGLE_ACCESS_TOKEN_EXPIRED') {
-        googleAccessTokenRef.current = null
-        googleAccessTokenExpiresAtRef.current = 0
-setGoogleCalendarMessage("L'autorizzazione Google è scaduta. Premi il pulsante nella pagina Calendario per riattivare la sincronizzazione automatica.")
+        delete googleAccessTokensRef.current[profile.id]
+        setGoogleCalendarMessage('L’autorizzazione Google è scaduta. Premi «Sincronizza con Calendar» per riattivarla.')
       } else {
         console.error('Errore durante la sincronizzazione automatica Google:', error)
-        setGoogleCalendarMessage('Evento salvato nel calendario del sito, ma la sincronizzazione Google non è riuscita. Riprova dal pulsante nella pagina Calendario.')
+        setGoogleCalendarMessage('Evento salvato nel calendario del sito, ma la sincronizzazione Google non è riuscita. Riprova.')
       }
     }
   }
@@ -1347,7 +1717,7 @@ setGoogleCalendarMessage("L'autorizzazione Google è scaduta. Premi il pulsante 
     setDocumentsSaving(true)
     setDocumentsError(null)
     try {
-      const saved = await saveDocuments(files)
+      const saved = await saveDocuments(files, profile.id)
       setDocuments((current) => [...saved, ...current].sort((a, b) => b.addedAt - a.addedAt))
       const duplicates = files.length - saved.length
       setDocumentsError(
@@ -1549,8 +1919,112 @@ setGoogleCalendarMessage("L'autorizzazione Google è scaduta. Premi il pulsante 
     setBatchProgress((current) => current ? { ...current, status: failures.length ? 'Analisi terminata con alcuni errori.' : 'Analisi completata. Controlla i risultati nella sezione “Per me”.', percent: 100 } : null)
   }
 
-  function handleSaveProfile(nextProfile: UserProfile) {
-    setProfile(nextProfile)
+  async function handleSaveProfile(nextProfile: UserProfile): Promise<void> {
+    const previousProfile = profiles.find((item) => item.id === nextProfile.id)
+
+    if (!previousProfile) {
+      throw new Error('Profilo non trovato.')
+    }
+
+    const emailChanged =
+      previousProfile.email.trim().toLowerCase() !==
+      nextProfile.email.trim().toLowerCase()
+
+    let verifiedProfile = nextProfile
+
+    if (
+      emailChanged ||
+      !previousProfile.googleCalendarLinked ||
+      !previousProfile.googleSubject
+    ) {
+      const grant = await requestGoogleCalendarToken(
+        nextProfile.email,
+        'select_account',
+      )
+
+      const googleSubject = await verifyGoogleCalendarIdentity(
+        grant.accessToken,
+        nextProfile.email,
+      )
+
+      verifiedProfile = {
+        ...nextProfile,
+        googleCalendarLinked: true,
+        googleSubject,
+      }
+
+      googleAccessTokensRef.current[nextProfile.id] = grant
+    } else {
+      verifiedProfile = {
+        ...nextProfile,
+        googleCalendarLinked: previousProfile.googleCalendarLinked,
+        googleSubject: previousProfile.googleSubject,
+      }
+    }
+
+    setProfiles((current) => current.map((item) =>
+      item.id === verifiedProfile.id ? verifiedProfile : item,
+    ))
+  }
+
+  async function handleCreateProfile(nextProfile: UserProfile): Promise<void> {
+    const grant = await requestGoogleCalendarToken(nextProfile.email, 'select_account')
+    const googleSubject = await verifyGoogleCalendarIdentity(
+      grant.accessToken,
+      nextProfile.email,
+    )
+
+    const verifiedProfile: UserProfile = {
+      ...nextProfile,
+      googleCalendarLinked: true,
+      googleSubject,
+    }
+
+    googleAccessTokensRef.current[verifiedProfile.id] = grant
+    setProfiles((current) => [...current, verifiedProfile])
+    setActiveProfileId(verifiedProfile.id)
+    setActivePage('overview')
+    setGoogleCalendarMessage('Email verificata e Google Calendar collegato.')
+  }
+
+  function handleSwitchProfile(id: string) {
+    setActiveProfileId(id)
+    setActivePage('overview')
+    setGoogleCalendarMessage(null)
+  }
+
+  function handleLogout() {
+    setActiveProfileId(null)
+    setDocuments([])
+    googleAccessTokensRef.current = {}
+    setGoogleCalendarMessage(null)
+    setActivePage('overview')
+  }
+
+  async function handleDeleteProfile(id: string) {
+    try {
+      await deleteDocumentsForProfile(id)
+      setProfiles((current) => current.filter((item) => item.id !== id))
+      delete googleAccessTokensRef.current[id]
+
+      if (activeProfileId === id) {
+        setActiveProfileId(null)
+        setDocuments([])
+      }
+    } catch (error) {
+      console.error('Errore durante l’eliminazione del profilo:', error)
+      setDocumentsError('Non è stato possibile eliminare il profilo e i suoi documenti.')
+    }
+  }
+
+  if (!hasActiveProfile) {
+    return (
+      <ProfileGate
+        profiles={profiles}
+        onSelect={handleSwitchProfile}
+        onCreate={handleCreateProfile}
+      />
+    )
   }
 
   const activeNavigation = navigation.find((item) => item.id === activePage)
@@ -1573,7 +2047,19 @@ setGoogleCalendarMessage("L'autorizzazione Google è scaduta. Premi il pulsante 
         {activePage === 'calendar' && <CalendarPage entries={calendarEntries} onReview={(id) => void handleReviewDocument(id)} onAddToGoogleCalendar={() => void handleAddToGoogleCalendar()} googleCalendarSyncing={googleCalendarSyncing} googleCalendarMessage={googleCalendarMessage} />}
         {activePage === 'circulars' && <CircularsPage documents={documents} isLoading={documentsLoading} isSaving={documentsSaving} error={documentsError} onFilesSelected={handleFilesSelected} onRemoveDocument={handleRemoveDocument} onReadDocument={handleReadDocument} readingDocumentId={readingPdfId} onAnalyzeAll={() => void handleAnalyzeAll()} batchProgress={batchProgress} batchRunning={batchRunning} batchErrors={batchErrors} />}
         {activePage === 'archive' && <ArchivePage documents={documents} isLoading={documentsLoading} onRemoveDocument={handleRemoveDocument} onReadDocument={handleReadDocument} readingDocumentId={readingPdfId} />}
-        {activePage === 'settings' && <SettingsPage theme={theme} onThemeChange={setTheme} profile={profile} onSaveProfile={handleSaveProfile} />}
+        {activePage === 'settings' && (
+          <SettingsPage
+            theme={theme}
+            onThemeChange={setTheme}
+            profile={profile}
+            profiles={profiles}
+            onSaveProfile={handleSaveProfile}
+            onCreateProfile={handleCreateProfile}
+            onSwitchProfile={handleSwitchProfile}
+            onDeleteProfile={(id) => void handleDeleteProfile(id)}
+            onLogout={handleLogout}
+          />
+        )}
       </div>
       <MobileNavigation activePage={activePage} onNavigate={setActivePage} />
       {pdfPreview && <PdfPreviewModal preview={pdfPreview} onClose={() => setPdfPreview(null)} onSave={handleSaveAnalysis} saving={savingAnalysis} />}

@@ -86,7 +86,7 @@ function toISODate(value: string, referenceYear?: number): string | null {
     .replace(/[.,;:]+$/, '')
 
   const numeric = cleaned.match(
-    /^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/,
+    /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/,
   )
 
   if (numeric) {
@@ -117,7 +117,7 @@ function toISODate(value: string, referenceYear?: number): string | null {
 
 function extractPublicationDate(text: string): string | null {
   const match = text.match(
-    /\b[A-Za-zÀ-ÿ'’ ]{2,35},\s*(\d{1,2}[/.\-]\d{1,2}[/.\-]\d{4})\b/i,
+    /\b[A-Za-zÀ-ÿ'’ ]{2,35},\s*(\d{1,2}[./-]\d{1,2}[./-]\d{4})\b/i,
   )
 
   return match?.[1] ? toISODate(match[1]) : null
@@ -392,7 +392,7 @@ function classifyCircular(
 
   const schoolStrike =
     /\b(?:scioper[oi]|astensione\s+dal\s+lavoro)\b/i.test(content) &&
-    /\b(?:istruzione\s+e\s+ricerca|settore\s+[\"“']?\s*scuola|servizio\s+pubblico\s+essenziale\s+[\"“']?\s*istruzione|personale\s+(?:del\s+)?comparto|personale\s+(?:docente|docenti|ata|scolastico))\b/i.test(content)
+    /\b(?:istruzione\s+e\s+ricerca|settore\s+["“']?\s*scuola|servizio\s+pubblico\s+essenziale\s+["“']?\s*istruzione|personale\s+(?:del\s+)?comparto|personale\s+(?:docente|docenti|ata|scolastico))\b/i.test(content)
 
   const schoolClosure =
     /\b(?:sospensione|interruzione)\s+(?:delle\s+)?(?:lezioni|attivit[aà]\s+didattiche|attivit[aà]\s+scolastiche)\b/i.test(content) ||

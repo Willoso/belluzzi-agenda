@@ -2504,3 +2504,166 @@
   line-height: 1.6;
   overflow-wrap: anywhere;
 }
+
+/* Schermata iniziale e gestione profili */
+.profile-gate {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: 24px 16px;
+  background: var(--app-bg);
+}
+
+.profile-gate-card {
+  width: min(620px, 100%);
+  padding: 30px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  box-shadow: 0 15px 50px rgba(0, 0, 0, .07);
+}
+
+.profile-gate-brand {
+  margin: 0 0 28px;
+  padding: 0;
+}
+
+.profile-gate-card > h1 {
+  margin: 0;
+  color: var(--text);
+  font-family: 'Manrope', sans-serif;
+  font-size: 24px;
+}
+
+.profile-gate-description {
+  margin: 9px 0 23px;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.profile-gate-list,
+.profile-manager-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.profile-gate-choice,
+.profile-manager-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+
+.profile-gate-choice {
+  width: 100%;
+  cursor: pointer;
+  text-align: left;
+}
+
+.profile-gate-choice:hover,
+.profile-manager-row.current {
+  background: var(--surface-soft);
+  border-color: var(--accent);
+}
+
+.profile-gate-choice-text,
+.profile-manager-details {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.profile-gate-choice-text strong,
+.profile-manager-details strong {
+  color: var(--text);
+  font-size: 12px;
+}
+
+.profile-gate-choice-text small,
+.profile-manager-details small {
+  color: var(--text-muted);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.profile-gate-add {
+  width: 100%;
+  margin-top: 15px;
+}
+
+.profile-manager-select {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 11px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.profile-manager-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  margin-top: 13px;
+}
+
+.profile-modal-backdrop {
+  position: fixed;
+  z-index: 60;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  padding: 18px;
+  background: rgba(15, 18, 26, .58);
+  backdrop-filter: blur(3px);
+}
+
+.profile-modal {
+  position: relative;
+  width: min(650px, 100%);
+  max-height: 92vh;
+  overflow: auto;
+  padding: 25px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  box-shadow: 0 20px 70px rgba(0, 0, 0, .2);
+}
+
+.profile-modal-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+
+@media (max-width: 600px) {
+  .profile-gate-card {
+    padding: 20px 16px;
+  }
+
+  .profile-manager-actions {
+    flex-direction: column;
+  }
+
+  .profile-manager-actions button {
+    width: 100%;
+  }
+
+  .profile-modal {
+    padding: 18px 14px;
+  }
+}
