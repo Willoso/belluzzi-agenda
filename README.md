@@ -1,75 +1,70 @@
-# React + TypeScript + Vite
+# Belluzzi Agenda
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+L'agenda scolastica digitale dell'ITTS Belluzzi Da Vinci di Rimini.
 
-Currently, two official plugins are available:
+Belluzzi Agenda aiuta studenti e docenti a organizzare le circolari scolastiche e gli impegni attraverso un calendario personale.
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## Funzionalità
 
-## React Compiler
+- Profili locali multipli per studenti e docenti.
+- Gestione delle classi, anche multiple per i docenti.
+- Archiviazione separata delle circolari per profilo.
+- Caricamento di più documenti.
+- Estrazione automatica del testo dai PDF.
+- OCR italiano per PDF scansionati.
+- Riconoscimento di date, destinatari, classi ed eventi scolastici.
+- Revisione manuale delle informazioni individuate.
+- Calendario mensile interattivo.
+- Sincronizzazione con Google Calendar.
+- Tema chiaro e scuro.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Tecnologie
 
-## Expanding the ESLint configuration
+- React e TypeScript
+- Vite
+- IndexedDB
+- PDF.js
+- Tesseract.js
+- Google Calendar API
+- Google Identity Services
 
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
+## Avvio in locale
 
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
+Clona il repository:
 
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
+    git clone git@github.com:Willoso/belluzzi-agenda.git
+    cd belluzzi-agenda
+    npm ci
+    npm run dev
 
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+Per compilare:
 
-```
+    npm run build
 
-You can also install [eslint-plugin-react-x](https://npmx.dev/package/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://npmx.dev/package/eslint-plugin-react-dom) for React-specific lint rules:
+Per controllare il codice:
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+    npm run lint
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+## Privacy e architettura
 
-```
+Belluzzi Agenda non utilizza attualmente un backend o un database centralizzato.
+
+- I profili sono salvati nel browser.
+- I documenti e le analisi sono conservati in IndexedDB.
+- I dati non vengono sincronizzati automaticamente tra dispositivi.
+- L'elaborazione dei PDF e l'OCR vengono eseguiti localmente.
+- Google Calendar richiede l'autorizzazione dell'utente.
+
+I profili locali non costituiscono un sistema di autenticazione sicuro.
+
+## Repository
+
+https://github.com/Willoso/belluzzi-agenda
+
+## Pubblicazione
+
+https://willoso.github.io/belluzzi-agenda/
+
+---
+
+Belluzzi Agenda – ITTS Belluzzi Da Vinci, Rimini
