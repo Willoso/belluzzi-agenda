@@ -1,0 +1,17 @@
+{
+  "name": "Belluzzi Agenda",
+  "short_name": "Agenda",
+  "description": "Agenda scolastica digitale dell'ITTS Belluzzi Da Vinci di Rimini",
+  "lang": "it",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f5f6f8",
+  "theme_color": "#455fc1",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
